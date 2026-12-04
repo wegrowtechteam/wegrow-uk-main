@@ -84,3 +84,7 @@ export function removeCartItem(id: string) {
   delete cart[id];
   writeCart(cart);
 }
+
+export function clearCart() {
+  writeCart({});
+}

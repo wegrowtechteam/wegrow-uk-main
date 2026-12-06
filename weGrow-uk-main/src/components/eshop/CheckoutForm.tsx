@@ -18,6 +18,17 @@ import {
   validateCoupon,
   writeStoredCouponCode,
 } from "@/lib/eshop/coupons";
+import {
+  detectCardBrand,
+  validateCardCvc,
+  validateCardExpiry,
+  validateCardNumber,
+  validateEmail,
+  validateNameField,
+  validatePhoneOptional,
+  validatePostcode,
+  validateRequiredText,
+} from "@/lib/eshop/validation";
 
 const COUNTRIES = [
   { code: "UK", label: "United Kingdom (UK)" },
@@ -83,7 +94,7 @@ const STATES_BY_COUNTRY: Record<string, string[]> = {
 };
 
 function formatCardNumber(value: string): string {
-  const digits = value.replace(/\D/g, "").slice(0, 19);
+  const digits = value.replace(/\D/g, "").slice(0, 16);
   return digits.replace(/(\d{4})(?=\d)/g, "$1 ");
 }
 
@@ -94,9 +105,25 @@ function formatExpiry(value: string): string {
 }
 
 const inputBase =
-  "h-12 w-full rounded bg-[#EEF2F7] px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-brand-blue";
+  "h-12 w-full rounded bg-[#EEF2F7] px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2";
 
 const labelBase = "mb-1.5 block text-xs font-bold text-slate-800";
+
+type FieldName =
+  | "firstName"
+  | "lastName"
+  | "streetAddress"
+  | "city"
+  | "state"
+  | "postcode"
+  | "phone"
+  | "email"
+  | "cardNumber"
+  | "expiryDate"
+  | "cvc";
+
+type FieldErrors = Partial<Record<FieldName, string>>;
+type TouchedFields = Partial<Record<FieldName, boolean>>;
 
 export default function CheckoutForm() {
   const router = useRouter();
@@ -119,6 +146,8 @@ export default function CheckoutForm() {
   const [cvc, setCvc] = useState("");
   const [humanVerified, setHumanVerified] = useState(false);
 
+  const [errors, setErrors] = useState<FieldErrors>({});
+  const [touched, setTouched] = useState<TouchedFields>({});
   const [couponCode, setCouponCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -163,20 +192,131 @@ export default function CheckoutForm() {
   const totalMinor = Math.max(0, subtotalMinor - discountMinor);
 
   const stateOptions = STATES_BY_COUNTRY[country];
+  const cardBrand = detectCardBrand(cardNumber);
+  const cardDigitsCount = cardNumber.replace(/\D/g, "").length;
+
+  function validateSingleField(
+    field: FieldName,
+    value: string,
+    countryOverride = country,
+  ): string | null {
+    switch (field) {
+      case "firstName":
+      case "lastName":
+        return validateNameField(value);
+      case "streetAddress":
+      case "city":
+      case "state":
+        return validateRequiredText(value);
+      case "postcode":
+        return validatePostcode(value, countryOverride);
+      case "phone":
+        return validatePhoneOptional(value);
+      case "email":
+        return validateEmail(value);
+      case "cardNumber":
+        return validateCardNumber(value);
+      case "expiryDate":
+        return validateCardExpiry(value);
+      case "cvc":
+        return validateCardCvc(value);
+    }
+  }
+
+  function handleBlur(field: FieldName, value: string) {
+    setTouched((prev) => ({ ...prev, [field]: true }));
+    const err = validateSingleField(field, value);
+    setErrors((prev) => {
+      const next = { ...prev };
+      if (err) next[field] = err;
+      else delete next[field];
+      return next;
+    });
+  }
+
+  function handleChange(field: FieldName, value: string, setter: (v: string) => void) {
+    setter(value);
+    const shouldLiveValidate =
+      touched[field] ||
+      field === "cardNumber" ||
+      field === "expiryDate" ||
+      field === "cvc";
+
+    if (shouldLiveValidate) {
+      // For card fields while typing, show immediate errors for unsupported brand / expired / invalid
+      // but wait until blur for "incomplete" while typing unless already touched.
+      const err = validateSingleField(field, value);
+      setErrors((prev) => {
+        const next = { ...prev };
+        if (!err) {
+          delete next[field];
+        } else if (
+          touched[field] ||
+          (field === "cardNumber" &&
+            (err === "American Express cards are not accepted." ||
+              (err === "This card type is not supported." && value.replace(/\D/g, "").length >= 4))) ||
+          (field === "expiryDate" && err === "Your card has expired.")
+        ) {
+          next[field] = err;
+        }
+        return next;
+      });
+    }
+  }
 
   function handleCountryChange(nextCountry: string) {
     setCountry(nextCountry);
     const nextStates = STATES_BY_COUNTRY[nextCountry];
-    if (nextStates && nextStates.length > 0) {
-      setState(nextStates[0]);
-    } else {
-      setState("");
+    const nextState = nextStates && nextStates.length > 0 ? nextStates[0] : "";
+    setState(nextState);
+
+    if (touched.postcode && postcode) {
+      const err = validatePostcode(postcode, nextCountry);
+      setErrors((prev) => {
+        const next = { ...prev };
+        if (err) next.postcode = err;
+        else delete next.postcode;
+        return next;
+      });
     }
+  }
+
+  function validateAllFields(): boolean {
+    const allFields: Array<[FieldName, string]> = [
+      ["firstName", firstName],
+      ["lastName", lastName],
+      ["streetAddress", streetAddress],
+      ["city", city],
+      ["state", state],
+      ["postcode", postcode],
+      ["phone", phone],
+      ["email", email],
+      ["cardNumber", cardNumber],
+      ["expiryDate", expiryDate],
+      ["cvc", cvc],
+    ];
+
+    const nextErrors: FieldErrors = {};
+    const nextTouched: TouchedFields = {};
+    for (const [field, value] of allFields) {
+      nextTouched[field] = true;
+      const err = validateSingleField(field, value);
+      if (err) nextErrors[field] = err;
+    }
+
+    setTouched(nextTouched);
+    setErrors(nextErrors);
+    return Object.keys(nextErrors).length === 0;
   }
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     setErrorMessage(null);
+
+    if (!validateAllFields()) {
+      setErrorMessage("Please fix the highlighted fields before placing your order.");
+      return;
+    }
 
     if (!acceptedTerms) {
       setErrorMessage("Please agree to the Terms and Conditions and Privacy Policy.");
@@ -253,8 +393,28 @@ export default function CheckoutForm() {
     }
   }
 
+  function billingInputClass(field: FieldName) {
+    return `${inputBase} ${
+      errors[field]
+        ? "border border-red-500 bg-white focus:ring-red-500"
+        : "border border-transparent focus:ring-brand-blue"
+    }`;
+  }
+
+  function cardInputClass(field: FieldName, extra = "") {
+    return `h-11 w-full rounded border bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-1 ${
+      errors[field]
+        ? "border-red-500 focus:border-red-500 focus:ring-red-500"
+        : "border-slate-200 focus:border-brand-blue focus:ring-brand-blue"
+    } ${extra}`;
+  }
+
   return (
-    <form onSubmit={handleSubmit} className="grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_27rem]">
+    <form
+      onSubmit={handleSubmit}
+      noValidate
+      className="grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_27rem]"
+    >
       {/* Left column: Billing details */}
       <div>
         <div className="mb-6 flex items-center justify-between gap-4">
@@ -277,12 +437,16 @@ export default function CheckoutForm() {
               id="billing-first-name"
               name="firstName"
               type="text"
-              required
               autoComplete="given-name"
               value={firstName}
-              onChange={(e) => setFirstName(e.target.value)}
-              className={inputBase}
+              onChange={(e) => handleChange("firstName", e.target.value, setFirstName)}
+              onBlur={(e) => handleBlur("firstName", e.target.value)}
+              aria-invalid={Boolean(errors.firstName)}
+              className={billingInputClass("firstName")}
             />
+            {errors.firstName && (
+              <p className="mt-1 text-xs font-medium text-red-600">{errors.firstName}</p>
+            )}
           </div>
 
           <div>
@@ -293,12 +457,16 @@ export default function CheckoutForm() {
               id="billing-last-name"
               name="lastName"
               type="text"
-              required
               autoComplete="family-name"
               value={lastName}
-              onChange={(e) => setLastName(e.target.value)}
-              className={inputBase}
+              onChange={(e) => handleChange("lastName", e.target.value, setLastName)}
+              onBlur={(e) => handleBlur("lastName", e.target.value)}
+              aria-invalid={Boolean(errors.lastName)}
+              className={billingInputClass("lastName")}
             />
+            {errors.lastName && (
+              <p className="mt-1 text-xs font-medium text-red-600">{errors.lastName}</p>
+            )}
           </div>
 
           <div>
@@ -308,11 +476,10 @@ export default function CheckoutForm() {
             <select
               id="billing-country"
               name="country"
-              required
               autoComplete="country"
               value={country}
               onChange={(e) => handleCountryChange(e.target.value)}
-              className={inputBase}
+              className={`${inputBase} border border-transparent focus:ring-brand-blue`}
             >
               {COUNTRIES.map((item) => (
                 <option key={item.code} value={item.code}>
@@ -330,16 +497,20 @@ export default function CheckoutForm() {
               id="billing-street"
               name="streetAddress"
               type="text"
-              required
               autoComplete="address-line1"
               placeholder="House number and street name"
               value={streetAddress}
-              onChange={(e) => setStreetAddress(e.target.value)}
-              className={inputBase}
+              onChange={(e) => handleChange("streetAddress", e.target.value, setStreetAddress)}
+              onBlur={(e) => handleBlur("streetAddress", e.target.value)}
+              aria-invalid={Boolean(errors.streetAddress)}
+              className={billingInputClass("streetAddress")}
             />
+            {errors.streetAddress && (
+              <p className="mt-1 text-xs font-medium text-red-600">{errors.streetAddress}</p>
+            )}
           </div>
 
-          <div className="sm:self-end">
+          <div className="sm:self-start sm:pt-[22px]">
             <label htmlFor="billing-apartment" className="sr-only">
               Apartment, suite, unit, etc. (optional)
             </label>
@@ -351,7 +522,7 @@ export default function CheckoutForm() {
               placeholder="Apartment, suite, unit, etc. (optional)"
               value={apartment}
               onChange={(e) => setApartment(e.target.value)}
-              className={inputBase}
+              className={`${inputBase} border border-transparent focus:ring-brand-blue`}
             />
           </div>
 
@@ -363,12 +534,16 @@ export default function CheckoutForm() {
               id="billing-city"
               name="city"
               type="text"
-              required
               autoComplete="address-level2"
               value={city}
-              onChange={(e) => setCity(e.target.value)}
-              className={inputBase}
+              onChange={(e) => handleChange("city", e.target.value, setCity)}
+              onBlur={(e) => handleBlur("city", e.target.value)}
+              aria-invalid={Boolean(errors.city)}
+              className={billingInputClass("city")}
             />
+            {errors.city && (
+              <p className="mt-1 text-xs font-medium text-red-600">{errors.city}</p>
+            )}
           </div>
 
           <div>
@@ -379,12 +554,14 @@ export default function CheckoutForm() {
               <select
                 id="billing-state"
                 name="state"
-                required
                 autoComplete="address-level1"
                 value={state}
-                onChange={(e) => setState(e.target.value)}
-                className={inputBase}
+                onChange={(e) => handleChange("state", e.target.value, setState)}
+                onBlur={(e) => handleBlur("state", e.target.value)}
+                aria-invalid={Boolean(errors.state)}
+                className={billingInputClass("state")}
               >
+                <option value="">Select an option...</option>
                 {stateOptions.map((region) => (
                   <option key={region} value={region}>
                     {region}
@@ -396,12 +573,16 @@ export default function CheckoutForm() {
                 id="billing-state"
                 name="state"
                 type="text"
-                required
                 autoComplete="address-level1"
                 value={state}
-                onChange={(e) => setState(e.target.value)}
-                className={inputBase}
+                onChange={(e) => handleChange("state", e.target.value, setState)}
+                onBlur={(e) => handleBlur("state", e.target.value)}
+                aria-invalid={Boolean(errors.state)}
+                className={billingInputClass("state")}
               />
+            )}
+            {errors.state && (
+              <p className="mt-1 text-xs font-medium text-red-600">{errors.state}</p>
             )}
           </div>
 
@@ -413,12 +594,16 @@ export default function CheckoutForm() {
               id="billing-postcode"
               name="postcode"
               type="text"
-              required
               autoComplete="postal-code"
               value={postcode}
-              onChange={(e) => setPostcode(e.target.value)}
-              className={inputBase}
+              onChange={(e) => handleChange("postcode", e.target.value, setPostcode)}
+              onBlur={(e) => handleBlur("postcode", e.target.value)}
+              aria-invalid={Boolean(errors.postcode)}
+              className={billingInputClass("postcode")}
             />
+            {errors.postcode && (
+              <p className="mt-1 text-xs font-medium text-red-600">{errors.postcode}</p>
+            )}
           </div>
 
           <div>
@@ -431,9 +616,14 @@ export default function CheckoutForm() {
               type="tel"
               autoComplete="tel"
               value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              className={inputBase}
+              onChange={(e) => handleChange("phone", e.target.value, setPhone)}
+              onBlur={(e) => handleBlur("phone", e.target.value)}
+              aria-invalid={Boolean(errors.phone)}
+              className={billingInputClass("phone")}
             />
+            {errors.phone && (
+              <p className="mt-1 text-xs font-medium text-red-600">{errors.phone}</p>
+            )}
           </div>
 
           <div>
@@ -444,12 +634,16 @@ export default function CheckoutForm() {
               id="billing-email"
               name="email"
               type="email"
-              required
               autoComplete="email"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className={inputBase}
+              onChange={(e) => handleChange("email", e.target.value, setEmail)}
+              onBlur={(e) => handleBlur("email", e.target.value)}
+              aria-invalid={Boolean(errors.email)}
+              className={billingInputClass("email")}
             />
+            {errors.email && (
+              <p className="mt-1 text-xs font-medium text-red-600">{errors.email}</p>
+            )}
           </div>
         </div>
 
@@ -566,18 +760,46 @@ export default function CheckoutForm() {
               <label htmlFor="card-number" className={labelBase}>
                 Card number
               </label>
-              <input
-                id="card-number"
-                name="cardNumber"
-                type="text"
-                inputMode="numeric"
-                autoComplete="cc-number"
-                required
-                placeholder="1234 5678 9012 3456"
-                value={cardNumber}
-                onChange={(e) => setCardNumber(formatCardNumber(e.target.value))}
-                className="h-11 w-full rounded border border-slate-200 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-blue focus:outline-none focus:ring-1 focus:ring-brand-blue"
-              />
+              <div className="relative">
+                <input
+                  id="card-number"
+                  name="cardNumber"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="cc-number"
+                  placeholder="1234 5678 9012 3456"
+                  value={cardNumber}
+                  onChange={(e) =>
+                    handleChange("cardNumber", formatCardNumber(e.target.value), setCardNumber)
+                  }
+                  onBlur={(e) => handleBlur("cardNumber", e.target.value)}
+                  aria-invalid={Boolean(errors.cardNumber)}
+                  className={cardInputClass("cardNumber", "pr-14")}
+                />
+                {cardDigitsCount > 0 && (
+                  <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2">
+                    {cardBrand === "visa" ? (
+                      <span className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-extrabold italic text-[#1A1F71]">
+                        VISA
+                      </span>
+                    ) : cardBrand === "mastercard" ? (
+                      <span className="inline-flex items-center">
+                        <span className="h-3.5 w-3.5 rounded-full bg-[#EB001B]" />
+                        <span className="-ml-1.5 h-3.5 w-3.5 rounded-full bg-[#F79E1B]/90" />
+                      </span>
+                    ) : cardBrand === "amex" ? (
+                      <span className="rounded bg-[#006FCF] px-1.5 py-0.5 text-[9px] font-bold text-white">
+                        AMEX
+                      </span>
+                    ) : (
+                      <CreditCard className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                    )}
+                  </span>
+                )}
+              </div>
+              {errors.cardNumber && (
+                <p className="mt-1 text-xs font-medium text-red-600">{errors.cardNumber}</p>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -591,12 +813,18 @@ export default function CheckoutForm() {
                   type="text"
                   inputMode="numeric"
                   autoComplete="cc-exp"
-                  required
                   placeholder="MM/YY"
                   value={expiryDate}
-                  onChange={(e) => setExpiryDate(formatExpiry(e.target.value))}
-                  className="h-11 w-full rounded border border-slate-200 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-blue focus:outline-none focus:ring-1 focus:ring-brand-blue"
+                  onChange={(e) =>
+                    handleChange("expiryDate", formatExpiry(e.target.value), setExpiryDate)
+                  }
+                  onBlur={(e) => handleBlur("expiryDate", e.target.value)}
+                  aria-invalid={Boolean(errors.expiryDate)}
+                  className={cardInputClass("expiryDate")}
                 />
+                {errors.expiryDate && (
+                  <p className="mt-1 text-xs font-medium text-red-600">{errors.expiryDate}</p>
+                )}
               </div>
 
               <div>
@@ -609,13 +837,19 @@ export default function CheckoutForm() {
                   type="password"
                   inputMode="numeric"
                   autoComplete="cc-csc"
-                  required
-                  maxLength={4}
+                  maxLength={3}
                   placeholder="3 digits"
                   value={cvc}
-                  onChange={(e) => setCvc(e.target.value.replace(/\D/g, "").slice(0, 4))}
-                  className="h-11 w-full rounded border border-slate-200 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-blue focus:outline-none focus:ring-1 focus:ring-brand-blue"
+                  onChange={(e) =>
+                    handleChange("cvc", e.target.value.replace(/\D/g, "").slice(0, 3), setCvc)
+                  }
+                  onBlur={(e) => handleBlur("cvc", e.target.value)}
+                  aria-invalid={Boolean(errors.cvc)}
+                  className={cardInputClass("cvc")}
                 />
+                {errors.cvc && (
+                  <p className="mt-1 text-xs font-medium text-red-600">{errors.cvc}</p>
+                )}
               </div>
             </div>
           </div>

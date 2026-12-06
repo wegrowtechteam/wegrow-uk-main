@@ -8,6 +8,17 @@ import {
   type OrderItem,
   updateOrderPaymentStatus,
 } from "@/lib/eshop/ordersDb";
+import {
+  detectCardBrand as detectSupportedCardBrand,
+  validateCardCvc,
+  validateCardExpiry,
+  validateCardNumber,
+  validateEmail,
+  validateNameField,
+  validatePhoneOptional,
+  validatePostcode,
+  validateRequiredText,
+} from "@/lib/eshop/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -24,24 +35,12 @@ type CheckoutRequestBody = {
   humanVerified?: boolean;
 };
 
-function detectCardBrand(digits: string): string {
-  if (/^4/.test(digits)) return "Visa";
-  if (/^(5[1-5]|2[2-7])/.test(digits)) return "Mastercard";
-  if (/^3[47]/.test(digits)) return "American Express";
+function formatCardBrandLabel(digits: string): string {
+  const brand = detectSupportedCardBrand(digits);
+  if (brand === "visa") return "Visa";
+  if (brand === "mastercard") return "Mastercard";
+  if (brand === "amex") return "American Express";
   return "Card";
-}
-
-function isValidExpiry(expiry: string): boolean {
-  const match = /^(\d{2})\s*\/\s*(\d{2})$/.exec(expiry.trim());
-  if (!match) return false;
-  const month = Number(match[1]);
-  const year = 2000 + Number(match[2]);
-  if (month < 1 || month > 12) return false;
-
-  const now = new Date();
-  const currentYear = now.getFullYear();
-  const currentMonth = now.getMonth() + 1;
-  return year > currentYear || (year === currentYear && month >= currentMonth);
 }
 
 function cleanString(value: unknown, maxLength = 200): string {
@@ -70,27 +69,19 @@ export async function POST(request: NextRequest) {
     email: cleanString(billingInput.email, 160),
   };
 
-  if (
-    !billing.firstName ||
-    !billing.lastName ||
-    !billing.country ||
-    !billing.streetAddress ||
-    !billing.city ||
-    !billing.state ||
-    !billing.postcode ||
-    !billing.email
-  ) {
-    return NextResponse.json(
-      { success: false, error: "Please complete all required billing details." },
-      { status: 400 },
-    );
-  }
+  const validationError =
+    validateNameField(billing.firstName) ||
+    validateNameField(billing.lastName) ||
+    validateRequiredText(billing.country) ||
+    validateRequiredText(billing.streetAddress) ||
+    validateRequiredText(billing.city) ||
+    validateRequiredText(billing.state) ||
+    validatePostcode(billing.postcode, billing.country) ||
+    validatePhoneOptional(billing.phone ?? "") ||
+    validateEmail(billing.email);
 
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(billing.email)) {
-    return NextResponse.json(
-      { success: false, error: "Please enter a valid email address." },
-      { status: 400 },
-    );
+  if (validationError) {
+    return NextResponse.json({ success: false, error: validationError }, { status: 400 });
   }
 
   if (!body.acceptedTerms) {
@@ -148,25 +139,13 @@ export async function POST(request: NextRequest) {
   const cardExpiry = cleanString(body.card?.expiry, 10);
   const cardCvc = cleanString(body.card?.cvc, 6).replace(/\D/g, "");
 
-  if (cardDigits.length < 13 || cardDigits.length > 19) {
-    return NextResponse.json(
-      { success: false, error: "Please enter a valid card number." },
-      { status: 400 },
-    );
-  }
+  const cardError =
+    validateCardNumber(cardDigits) ||
+    validateCardExpiry(cardExpiry) ||
+    validateCardCvc(cardCvc);
 
-  if (!isValidExpiry(cardExpiry)) {
-    return NextResponse.json(
-      { success: false, error: "Please enter a valid card expiry date (MM/YY)." },
-      { status: 400 },
-    );
-  }
-
-  if (cardCvc.length < 3 || cardCvc.length > 4) {
-    return NextResponse.json(
-      { success: false, error: "Please enter a valid 3 or 4 digit CVC/CVV." },
-      { status: 400 },
-    );
+  if (cardError) {
+    return NextResponse.json({ success: false, error: cardError }, { status: 400 });
   }
 
   // Persist order in Next.js database before contacting the PHP payment processor.
@@ -183,7 +162,7 @@ export async function POST(request: NextRequest) {
     payment: {
       method: "card",
       cardLast4: cardDigits.slice(-4),
-      cardBrand: detectCardBrand(cardDigits),
+      cardBrand: formatCardBrandLabel(cardDigits),
     },
   });
 

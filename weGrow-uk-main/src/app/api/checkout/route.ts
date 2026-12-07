@@ -48,7 +48,25 @@ function cleanString(value: unknown, maxLength = 200): string {
   return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
 }
 
+function attachOrderCookie(response: NextResponse, order: unknown) {
+  try {
+    const encoded = Buffer.from(JSON.stringify(order), "utf8").toString("base64url");
+    if (encoded.length <= 3800) {
+      response.cookies.set("wegrow_last_order", encoded, {
+        httpOnly: true,
+        sameSite: "lax",
+        path: "/",
+        maxAge: 60 * 60 * 24,
+      });
+    }
+  } catch {
+    // Ignore cookie serialization issues
+  }
+  return response;
+}
+
 export async function POST(request: NextRequest) {
+  try {
   let body: CheckoutRequestBody;
   try {
     body = (await request.json()) as CheckoutRequestBody;
@@ -180,20 +198,24 @@ export async function POST(request: NextRequest) {
   if (!phpEndpoint) {
     // Sandbox / demo mode when PAYMENT_PHP_ENDPOINT is not configured yet.
     const demoTxId = `DEMO-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
-    await updateOrderPaymentStatus(order.orderId, {
-      status: "paid",
-      transactionId: demoTxId,
-      phpStatus: "demo_success",
-      gatewayMessage: "Processed in Next.js sandbox mode (PAYMENT_PHP_ENDPOINT not configured).",
-    });
+    const updatedOrder =
+      (await updateOrderPaymentStatus(order.orderId, {
+        status: "paid",
+        transactionId: demoTxId,
+        phpStatus: "demo_success",
+        gatewayMessage: "Processed in Next.js sandbox mode (PAYMENT_PHP_ENDPOINT not configured).",
+      })) ?? { ...order, status: "paid" as const, payment: { ...order.payment, transactionId: demoTxId } };
 
-    return NextResponse.json({
-      success: true,
-      orderId: order.orderId,
-      status: "paid",
-      transactionId: demoTxId,
-      redirectUrl: `/eshop/thank-you?orderId=${encodeURIComponent(order.orderId)}`,
-    });
+    return attachOrderCookie(
+      NextResponse.json({
+        success: true,
+        orderId: order.orderId,
+        status: "paid",
+        transactionId: demoTxId,
+        redirectUrl: `/eshop/thank-you?orderId=${encodeURIComponent(order.orderId)}`,
+      }),
+      updatedOrder,
+    );
   }
 
   // Forward AES-256-CBC encrypted order + card details as FormData (`payload`)
@@ -253,31 +275,38 @@ export async function POST(request: NextRequest) {
         normalizedStatus === "completed");
 
     if (phpData.redirectUrl) {
-      return NextResponse.json({
-        success: true,
-        orderId: order.orderId,
-        status: isPaid ? "paid" : "pending",
-        redirectUrl: phpData.redirectUrl,
-      });
+      return attachOrderCookie(
+        NextResponse.json({
+          success: true,
+          orderId: order.orderId,
+          status: isPaid ? "paid" : "pending",
+          redirectUrl: phpData.redirectUrl,
+        }),
+        order,
+      );
     }
 
     if (isPaid) {
       const txId =
         phpData.transactionId || `PHP-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
-      await updateOrderPaymentStatus(order.orderId, {
-        status: "paid",
-        transactionId: txId,
-        phpStatus: phpData.status ?? "success",
-        gatewayMessage: phpData.message,
-      });
+      const updatedOrder =
+        (await updateOrderPaymentStatus(order.orderId, {
+          status: "paid",
+          transactionId: txId,
+          phpStatus: phpData.status ?? "success",
+          gatewayMessage: phpData.message,
+        })) ?? { ...order, status: "paid" as const, payment: { ...order.payment, transactionId: txId } };
 
-      return NextResponse.json({
-        success: true,
-        orderId: order.orderId,
-        status: "paid",
-        transactionId: txId,
-        redirectUrl: `/eshop/thank-you?orderId=${encodeURIComponent(order.orderId)}`,
-      });
+      return attachOrderCookie(
+        NextResponse.json({
+          success: true,
+          orderId: order.orderId,
+          status: "paid",
+          transactionId: txId,
+          redirectUrl: `/eshop/thank-you?orderId=${encodeURIComponent(order.orderId)}`,
+        }),
+        updatedOrder,
+      );
     }
 
     const failureMessage =
@@ -308,6 +337,16 @@ export async function POST(request: NextRequest) {
         error: "Unable to connect to the payment processor. Please try again.",
       },
       { status: 502 },
+    );
+  }
+  } catch (err) {
+    console.error("[API Checkout] Unexpected error:", err);
+    return NextResponse.json(
+      {
+        success: false,
+        error: err instanceof Error ? err.message : "Unexpected server error during checkout.",
+      },
+      { status: 500 },
     );
   }
 }

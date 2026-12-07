@@ -1,4 +1,5 @@
 import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 
@@ -51,32 +52,52 @@ export type OrderRecord = {
   payment: PaymentRecord;
 };
 
-const DATA_DIR = path.join(process.cwd(), "data");
-const ORDERS_FILE = path.join(DATA_DIR, "orders.json");
+const LOCAL_DATA_DIR = path.join(process.cwd(), "data");
+const TMP_DATA_DIR = path.join(os.tmpdir(), "wegrow-eshop");
 
+let activeDataDir = process.env.VERCEL ? TMP_DATA_DIR : LOCAL_DATA_DIR;
+const memoryOrders: OrderRecord[] = [];
 let writeQueue: Promise<void> = Promise.resolve();
+
+function getOrdersFilePath() {
+  return path.join(activeDataDir, "orders.json");
+}
 
 async function readAllOrders(): Promise<OrderRecord[]> {
   try {
-    const raw = await fs.readFile(ORDERS_FILE, "utf8");
+    const raw = await fs.readFile(getOrdersFilePath(), "utf8");
     const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as OrderRecord[]) : [];
+    return Array.isArray(parsed) ? (parsed as OrderRecord[]) : [...memoryOrders];
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
-      return [];
+      return [...memoryOrders];
     }
-    throw error;
+    return [...memoryOrders];
   }
 }
 
 async function writeAllOrders(orders: OrderRecord[]): Promise<void> {
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  const tempFile = path.join(
-    DATA_DIR,
-    `orders.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`,
-  );
-  await fs.writeFile(tempFile, JSON.stringify(orders, null, 2), "utf8");
-  await fs.rename(tempFile, ORDERS_FILE);
+  memoryOrders.length = 0;
+  memoryOrders.push(...orders);
+
+  try {
+    await fs.mkdir(activeDataDir, { recursive: true });
+    const tempFile = path.join(
+      activeDataDir,
+      `orders.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`,
+    );
+    await fs.writeFile(tempFile, JSON.stringify(orders, null, 2), "utf8");
+    await fs.rename(tempFile, getOrdersFilePath());
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if ((code === "EROFS" || code === "EACCES" || code === "EPERM") && activeDataDir !== TMP_DATA_DIR) {
+      activeDataDir = TMP_DATA_DIR;
+      await fs.mkdir(activeDataDir, { recursive: true });
+      await fs.writeFile(getOrdersFilePath(), JSON.stringify(orders, null, 2), "utf8");
+      return;
+    }
+    console.warn("[ordersDb] File persistence warning:", error);
+  }
 }
 
 function enqueueWrite<T>(task: () => Promise<T>): Promise<T> {

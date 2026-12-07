@@ -1,10 +1,16 @@
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
 import { AlertCircle, CheckCircle2, Clock } from "lucide-react";
 import Button from "@/components/common/Button";
 import Container from "@/components/common/Container";
 import ThankYouActions from "@/components/eshop/ThankYouActions";
 import { formatPrice } from "@/lib/eshop/catalogue";
-import { getOrderById, type OrderStatus, updateOrderPaymentStatus } from "@/lib/eshop/ordersDb";
+import {
+  getOrderById,
+  type OrderRecord,
+  type OrderStatus,
+  updateOrderPaymentStatus,
+} from "@/lib/eshop/ordersDb";
 
 export const dynamic = "force-dynamic";
 
@@ -39,6 +45,25 @@ export default async function ThankYouPage({ searchParams }: { searchParams: Tha
   const orderId = params.orderId?.trim() ?? "";
 
   let order = orderId ? await getOrderById(orderId) : null;
+
+  // Fallback to the HTTP-only cookie when running on serverless platforms (e.g. Vercel)
+  // where /tmp is not shared across container instances.
+  if (!order && orderId) {
+    try {
+      const cookieStore = await cookies();
+      const rawCookie = cookieStore.get("wegrow_last_order")?.value;
+      if (rawCookie) {
+        const parsed = JSON.parse(
+          Buffer.from(rawCookie, "base64url").toString("utf8"),
+        ) as OrderRecord;
+        if (parsed?.orderId === orderId) {
+          order = parsed;
+        }
+      }
+    } catch {
+      // Ignore invalid cookie
+    }
+  }
 
   // If the PHP payment page redirected directly back here with a status query parameter,
   // sync it to the Next.js database so the order record stays up to date.

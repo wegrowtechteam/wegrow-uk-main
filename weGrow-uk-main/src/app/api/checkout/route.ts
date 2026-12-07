@@ -175,7 +175,7 @@ export async function POST(request: NextRequest) {
   const phpBaseUrl = process.env.PAYMENT_PHP_BASE_URL?.trim().replace(/\/$/, "");
   const phpEndpoint =
     process.env.PAYMENT_PHP_ENDPOINT?.trim() ||
-    (phpBaseUrl ? `${phpBaseUrl}/payment/proces_payment.php` : "");
+    (phpBaseUrl ? `${phpBaseUrl}/payment/process_payment.php` : "");
 
   if (!phpEndpoint) {
     // Sandbox / demo mode when PAYMENT_PHP_ENDPOINT is not configured yet.

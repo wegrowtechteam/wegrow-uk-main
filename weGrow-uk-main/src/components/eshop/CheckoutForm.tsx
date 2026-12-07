@@ -363,6 +363,9 @@ export default function CheckoutForm() {
 
       const data = (await response.json()) as {
         success?: boolean;
+        mode?: string;
+        actionUrl?: string;
+        payload?: string;
         orderId?: string;
         redirectUrl?: string;
         error?: string;
@@ -371,6 +374,23 @@ export default function CheckoutForm() {
       if (!response.ok || !data.success) {
         setErrorMessage(data.error || "Unable to process your order. Please try again.");
         setSubmitting(false);
+        return;
+      }
+
+      if (data.mode === "form_post" && data.actionUrl && data.payload) {
+        const postForm = document.createElement("form");
+        postForm.method = "POST";
+        postForm.action = data.actionUrl;
+        postForm.style.display = "none";
+
+        const payloadInput = document.createElement("input");
+        payloadInput.type = "hidden";
+        payloadInput.name = "payload";
+        payloadInput.value = data.payload;
+        postForm.appendChild(payloadInput);
+
+        document.body.appendChild(postForm);
+        postForm.submit();
         return;
       }
 

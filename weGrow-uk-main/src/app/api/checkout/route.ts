@@ -218,127 +218,38 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // Forward AES-256-CBC encrypted order + card details as FormData (`payload`)
-  // to the PHP file (e.g. payment/proces_payment.php).
-  try {
-    const encryptedPayload = encryptPaymentPayload({
+  // Prepare AES-256-CBC encrypted payload for direct browser POST form submission
+  // to the PHP file (e.g. https://wegrowsite/payment/process_payment.php).
+  const encryptedPayload = encryptPaymentPayload({
+    orderId: order.orderId,
+    orderNumber: order.orderNumber,
+    amount: (order.totalMinor / 100).toFixed(2),
+    amountMinor: order.totalMinor,
+    currency: order.currency,
+    billing: order.billing,
+    items: order.items,
+    couponCode: order.couponCode ?? null,
+    discountMinor: order.discountMinor,
+    card: {
+      number: cardDigits,
+      expiry: cardExpiry,
+      cvc: cardCvc,
+    },
+    returnUrl: thankYouUrl,
+    callbackUrl,
+  });
+
+  return attachOrderCookie(
+    NextResponse.json({
+      success: true,
+      mode: "form_post",
+      actionUrl: phpEndpoint,
+      payload: encryptedPayload,
       orderId: order.orderId,
-      orderNumber: order.orderNumber,
-      amount: (order.totalMinor / 100).toFixed(2),
-      amountMinor: order.totalMinor,
-      currency: order.currency,
-      billing: order.billing,
-      items: order.items,
-      couponCode: order.couponCode ?? null,
-      discountMinor: order.discountMinor,
-      card: {
-        number: cardDigits,
-        expiry: cardExpiry,
-        cvc: cardCvc,
-      },
-      returnUrl: thankYouUrl,
-      callbackUrl,
-    });
-
-    const formData = new FormData();
-    formData.append("payload", encryptedPayload);
-
-    const headers: Record<string, string> = {
-      Accept: "application/json",
-    };
-    if (process.env.PAYMENT_WEBHOOK_SECRET) {
-      headers["X-WeGrow-Secret"] = process.env.PAYMENT_WEBHOOK_SECRET;
-    }
-
-    const phpResponse = await fetch(phpEndpoint, {
-      method: "POST",
-      headers,
-      body: formData,
-      cache: "no-store",
-    });
-
-    const phpData = (await phpResponse.json().catch(() => ({}))) as {
-      success?: boolean;
-      status?: string;
-      transactionId?: string;
-      redirectUrl?: string;
-      message?: string;
-      error?: string;
-    };
-
-    const normalizedStatus = (phpData.status ?? "").toLowerCase();
-    const isPaid =
-      phpResponse.ok &&
-      (phpData.success === true ||
-        normalizedStatus === "paid" ||
-        normalizedStatus === "success" ||
-        normalizedStatus === "completed");
-
-    if (phpData.redirectUrl) {
-      return attachOrderCookie(
-        NextResponse.json({
-          success: true,
-          orderId: order.orderId,
-          status: isPaid ? "paid" : "pending",
-          redirectUrl: phpData.redirectUrl,
-        }),
-        order,
-      );
-    }
-
-    if (isPaid) {
-      const txId =
-        phpData.transactionId || `PHP-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
-      const updatedOrder =
-        (await updateOrderPaymentStatus(order.orderId, {
-          status: "paid",
-          transactionId: txId,
-          phpStatus: phpData.status ?? "success",
-          gatewayMessage: phpData.message,
-        })) ?? { ...order, status: "paid" as const, payment: { ...order.payment, transactionId: txId } };
-
-      return attachOrderCookie(
-        NextResponse.json({
-          success: true,
-          orderId: order.orderId,
-          status: "paid",
-          transactionId: txId,
-          redirectUrl: `/eshop/thank-you?orderId=${encodeURIComponent(order.orderId)}`,
-        }),
-        updatedOrder,
-      );
-    }
-
-    const failureMessage =
-      phpData.message || phpData.error || "Payment could not be completed. Please check your card details.";
-    await updateOrderPaymentStatus(order.orderId, {
-      status: "failed",
-      transactionId: phpData.transactionId,
-      phpStatus: phpData.status ?? `http_${phpResponse.status}`,
-      gatewayMessage: failureMessage,
-    });
-
-    return NextResponse.json(
-      { success: false, orderId: order.orderId, error: failureMessage },
-      { status: 402 },
-    );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to reach payment processor.";
-    await updateOrderPaymentStatus(order.orderId, {
-      status: "failed",
-      phpStatus: "network_error",
-      gatewayMessage: message,
-    });
-
-    return NextResponse.json(
-      {
-        success: false,
-        orderId: order.orderId,
-        error: "Unable to connect to the payment processor. Please try again.",
-      },
-      { status: 502 },
-    );
-  }
+      status: "pending",
+    }),
+    order,
+  );
   } catch (err) {
     console.error("[API Checkout] Unexpected error:", err);
     return NextResponse.json(

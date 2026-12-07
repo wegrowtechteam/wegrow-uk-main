@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getPriceCurrency, getProduct, priceInMinorUnits } from "@/lib/eshop/catalogue";
 import { calculateDiscountMinor, validateCoupon } from "@/lib/eshop/coupons";
+import { encryptPaymentPayload } from "@/lib/eshop/encryption";
 import {
   createOrder,
   type BillingDetails,
@@ -171,7 +172,10 @@ export async function POST(request: NextRequest) {
   const thankYouUrl = `${siteOrigin}/eshop/thank-you?orderId=${encodeURIComponent(order.orderId)}`;
   const callbackUrl = `${siteOrigin}/api/payment/callback`;
 
-  const phpEndpoint = process.env.PAYMENT_PHP_ENDPOINT?.trim();
+  const phpBaseUrl = process.env.PAYMENT_PHP_BASE_URL?.trim().replace(/\/$/, "");
+  const phpEndpoint =
+    process.env.PAYMENT_PHP_ENDPOINT?.trim() ||
+    (phpBaseUrl ? `${phpBaseUrl}/payment/proces_payment.php` : "");
 
   if (!phpEndpoint) {
     // Sandbox / demo mode when PAYMENT_PHP_ENDPOINT is not configured yet.
@@ -192,10 +196,32 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  // Forward collected order + payment details to the WordPress / PHP payment processor.
+  // Forward AES-256-CBC encrypted order + card details as FormData (`payload`)
+  // to the PHP file (e.g. payment/proces_payment.php).
   try {
+    const encryptedPayload = encryptPaymentPayload({
+      orderId: order.orderId,
+      orderNumber: order.orderNumber,
+      amount: (order.totalMinor / 100).toFixed(2),
+      amountMinor: order.totalMinor,
+      currency: order.currency,
+      billing: order.billing,
+      items: order.items,
+      couponCode: order.couponCode ?? null,
+      discountMinor: order.discountMinor,
+      card: {
+        number: cardDigits,
+        expiry: cardExpiry,
+        cvc: cardCvc,
+      },
+      returnUrl: thankYouUrl,
+      callbackUrl,
+    });
+
+    const formData = new FormData();
+    formData.append("payload", encryptedPayload);
+
     const headers: Record<string, string> = {
-      "Content-Type": "application/json",
       Accept: "application/json",
     };
     if (process.env.PAYMENT_WEBHOOK_SECRET) {
@@ -205,24 +231,7 @@ export async function POST(request: NextRequest) {
     const phpResponse = await fetch(phpEndpoint, {
       method: "POST",
       headers,
-      body: JSON.stringify({
-        orderId: order.orderId,
-        orderNumber: order.orderNumber,
-        amount: (order.totalMinor / 100).toFixed(2),
-        amountMinor: order.totalMinor,
-        currency: order.currency,
-        billing: order.billing,
-        items: order.items,
-        couponCode: order.couponCode ?? null,
-        discountMinor: order.discountMinor,
-        card: {
-          number: cardDigits,
-          expiry: cardExpiry,
-          cvc: cardCvc,
-        },
-        returnUrl: thankYouUrl,
-        callbackUrl,
-      }),
+      body: formData,
       cache: "no-store",
     });
 

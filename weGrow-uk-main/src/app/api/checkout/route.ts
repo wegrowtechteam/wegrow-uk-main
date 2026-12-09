@@ -23,6 +23,8 @@ import {
 
 export const dynamic = "force-dynamic";
 
+const DEFAULT_PAYMENT_PHP_ENDPOINT = "https://wegrowcampus.co.uk/payment/payment_process.php";
+
 type CheckoutRequestBody = {
   billing?: Partial<BillingDetails>;
   items?: Array<{ productId?: string; quantity?: number }>;
@@ -193,10 +195,10 @@ export async function POST(request: NextRequest) {
   const phpBaseUrl = process.env.PAYMENT_PHP_BASE_URL?.trim().replace(/\/$/, "");
   const phpEndpoint =
     process.env.PAYMENT_PHP_ENDPOINT?.trim() ||
-    (phpBaseUrl ? `${phpBaseUrl}/payment/process_payment.php` : "");
+    (phpBaseUrl ? `${phpBaseUrl}/payment/payment_process.php` : DEFAULT_PAYMENT_PHP_ENDPOINT);
 
   if (!phpEndpoint) {
-    // Sandbox / demo mode when PAYMENT_PHP_ENDPOINT is not configured yet.
+    // Sandbox / demo mode when PAYMENT_PHP_ENDPOINT is explicitly disabled.
     const demoTxId = `DEMO-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
     const updatedOrder =
       (await updateOrderPaymentStatus(order.orderId, {
@@ -219,7 +221,7 @@ export async function POST(request: NextRequest) {
   }
 
   // Prepare AES-256-CBC encrypted payload for direct browser POST form submission
-  // to the PHP file (e.g. https://wegrowsite/payment/process_payment.php).
+  // to the PHP file (https://wegrowcampus.co.uk/payment/payment_process.php).
   const encryptedPayload = encryptPaymentPayload({
     orderId: order.orderId,
     orderNumber: order.orderNumber,

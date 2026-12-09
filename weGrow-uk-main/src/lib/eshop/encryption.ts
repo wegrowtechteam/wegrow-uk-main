@@ -24,4 +24,4 @@ export function encryptPaymentPayload(data: unknown, secretKey?: string): string
   encryptedBase64 += cipher.final("base64");
 
   return Buffer.concat([iv, Buffer.from(encryptedBase64, "utf8")]).toString("base64");
-}
+} 

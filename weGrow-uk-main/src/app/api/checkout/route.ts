@@ -23,7 +23,7 @@ import {
 
 export const dynamic = "force-dynamic";
 
-const DEFAULT_PAYMENT_PHP_ENDPOINT = "https://wegrowcampus.co.uk/payment/payment_process.php";
+const DEFAULT_PAYMENT_PHP_ENDPOINT = "https://pay.wegrowcampus.co.uk/payment/payment_process.php";
 
 type CheckoutRequestBody = {
   billing?: Partial<BillingDetails>;
@@ -221,7 +221,7 @@ export async function POST(request: NextRequest) {
   }
 
   // Prepare AES-256-CBC encrypted payload for direct browser POST form submission
-  // to the PHP file (https://wegrowcampus.co.uk/payment/payment_process.php).
+  // to the PHP file (https://pay.wegrowcampus.co.uk/payment/payment_process.php).
   const encryptedPayload = encryptPaymentPayload({
     orderId: order.orderId,
     orderNumber: order.orderNumber,

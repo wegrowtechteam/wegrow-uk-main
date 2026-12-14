@@ -10,6 +10,7 @@ import {
   type OrderRecord,
   type OrderStatus,
   updateOrderPaymentStatus,
+  upsertOrder,
 } from "@/lib/eshop/ordersDb";
 
 export const dynamic = "force-dynamic";
@@ -70,12 +71,26 @@ export default async function ThankYouPage({ searchParams }: { searchParams: Tha
   if (order && params.status) {
     const mapped = mapReturnedStatus(params.status);
     if (mapped && mapped !== order.status) {
-      order =
-        (await updateOrderPaymentStatus(order.orderId, {
+      const txId = params.transactionId?.trim() || params.tx?.trim();
+      const updated = await updateOrderPaymentStatus(order.orderId, {
+        status: mapped,
+        transactionId: txId,
+        phpStatus: params.status,
+      });
+      if (updated) {
+        order = updated;
+      } else {
+        order = await upsertOrder({
+          ...order,
           status: mapped,
-          transactionId: params.transactionId?.trim() || params.tx?.trim(),
-          phpStatus: params.status,
-        })) ?? order;
+          updatedAt: new Date().toISOString(),
+          payment: {
+            ...order.payment,
+            transactionId: txId || order.payment.transactionId,
+            phpStatus: params.status,
+          },
+        });
+      }
     }
   }
 

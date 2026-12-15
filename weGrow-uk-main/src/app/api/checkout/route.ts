@@ -62,14 +62,18 @@ async function submitToPhpGateway(
   forwardedFor: string | null,
 ): Promise<PhpGatewayResult> {
   try {
+    const rawBearerToken = process.env.PAYMENT_PHP_BEARER_TOKEN?.trim() ?? "";
+    const bearerToken = rawBearerToken.replace(/^Bearer\s+/i, "").trim();
+
     const phpRes = await fetch(phpEndpoint, {
       method: "POST",
       headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
+        "Content-Type": "application/json",
         Accept: "application/json, text/html;q=0.9, */*;q=0.8",
+        ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
         ...(forwardedFor ? { "X-Forwarded-For": forwardedFor } : {}),
       },
-      body: new URLSearchParams({ payload: encryptedPayload }).toString(),
+      body: JSON.stringify({ payload: encryptedPayload }),
       redirect: "manual",
     });
 

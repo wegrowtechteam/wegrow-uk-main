@@ -50,6 +50,78 @@ function cleanString(value: unknown, maxLength = 200): string {
   return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
 }
 
+type PhpGatewayResult =
+  | { kind: "redirect"; url: string }
+  | { kind: "html"; html: string }
+  | { kind: "json"; payload: Record<string, unknown>; statusCode: number }
+  | { kind: "error"; message: string; statusCode: number };
+
+async function submitToPhpGateway(
+  phpEndpoint: string,
+  encryptedPayload: string,
+  forwardedFor: string | null,
+): Promise<PhpGatewayResult> {
+  try {
+    const phpRes = await fetch(phpEndpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json, text/html;q=0.9, */*;q=0.8",
+        ...(forwardedFor ? { "X-Forwarded-For": forwardedFor } : {}),
+      },
+      body: new URLSearchParams({ payload: encryptedPayload }).toString(),
+      redirect: "manual",
+    });
+
+    if (phpRes.status >= 300 && phpRes.status < 400) {
+      const location = phpRes.headers.get("location")?.trim();
+      if (location) {
+        return { kind: "redirect", url: new URL(location, phpEndpoint).toString() };
+      }
+    }
+
+    const rawText = await phpRes.text();
+    const trimmed = rawText.trim();
+    const contentType = phpRes.headers.get("content-type")?.toLowerCase() ?? "";
+
+    if (contentType.includes("json") || trimmed.startsWith("{")) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return {
+            kind: "json",
+            payload: parsed as Record<string, unknown>,
+            statusCode: phpRes.status,
+          };
+        }
+      } catch {
+        // Fall through to HTML/error handling if body is not valid JSON
+      }
+    }
+
+    if (!phpRes.ok) {
+      return {
+        kind: "error",
+        message: "Payment service returned an unexpected error. Please try again.",
+        statusCode: 502,
+      };
+    }
+
+    const htmlWithBase = /<base\b/i.test(rawText)
+      ? rawText
+      : `<base href="${phpEndpoint}">${rawText}`;
+
+    return { kind: "html", html: htmlWithBase };
+  } catch (err) {
+    console.error("[API Checkout] Failed to reach PHP payment endpoint:", err);
+    return {
+      kind: "error",
+      message: "Unable to connect to the payment processor. Please try again.",
+      statusCode: 502,
+    };
+  }
+}
+
 function attachOrderCookie(response: NextResponse, order: unknown) {
   try {
     const encoded = Buffer.from(JSON.stringify(order), "utf8").toString("base64url");
@@ -220,8 +292,9 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // Prepare AES-256-CBC encrypted payload for direct browser POST form submission
-  // to the PHP file (https://pay.wegrowcampus.co.uk/payment/payment_process.php).
+  // Send AES-256-CBC encrypted payload to the PHP payment endpoint server-side so
+  // JSON errors (e.g. region/card errors) can be shown cleanly on the checkout page,
+  // while 3DS redirects / HTML pages still navigate the browser to the gateway.
   const encryptedPayload = encryptPaymentPayload({
     orderId: order.orderId,
     orderNumber: order.orderNumber,
@@ -241,16 +314,132 @@ export async function POST(request: NextRequest) {
     callbackUrl,
   });
 
+  const forwardedFor =
+    request.headers.get("x-forwarded-for") ?? request.headers.get("x-real-ip");
+  const gatewayResult = await submitToPhpGateway(phpEndpoint, encryptedPayload, forwardedFor);
+
+  if (gatewayResult.kind === "redirect") {
+    return attachOrderCookie(
+      NextResponse.json({
+        success: true,
+        mode: "redirect",
+        redirectUrl: gatewayResult.url,
+        orderId: order.orderId,
+        status: "pending",
+      }),
+      order,
+    );
+  }
+
+  if (gatewayResult.kind === "html") {
+    return attachOrderCookie(
+      NextResponse.json({
+        success: true,
+        mode: "html",
+        html: gatewayResult.html,
+        orderId: order.orderId,
+        status: "pending",
+      }),
+      order,
+    );
+  }
+
+  if (gatewayResult.kind === "error") {
+    await updateOrderPaymentStatus(order.orderId, {
+      status: "failed",
+      phpStatus: "gateway_error",
+      gatewayMessage: gatewayResult.message,
+    });
+    return NextResponse.json(
+      { success: false, error: gatewayResult.message, orderId: order.orderId },
+      { status: gatewayResult.statusCode },
+    );
+  }
+
+  const p = gatewayResult.payload;
+  const code = typeof p.code === "number" ? p.code : Number(p.code);
+  const rawStatus = typeof p.status === "string" ? p.status.trim().toLowerCase() : "";
+  const gatewayMessage = typeof p.message === "string" ? p.message.trim() : "";
+  const txId = (
+    typeof p.transid === "string"
+      ? p.transid
+      : typeof p.transactionId === "string"
+        ? p.transactionId
+        : ""
+  ).trim();
+  const nextRedirect = (
+    typeof p.redirectUrl === "string"
+      ? p.redirectUrl
+      : typeof p.paymentUrl === "string"
+        ? p.paymentUrl
+        : typeof p.url === "string"
+          ? p.url
+          : ""
+  ).trim();
+
+  const isErrorResponse =
+    rawStatus === "error" ||
+    rawStatus === "failed" ||
+    rawStatus === "declined" ||
+    p.success === false ||
+    (!Number.isNaN(code) && code !== 0);
+
+  if (isErrorResponse) {
+    const errorMsg = gatewayMessage || "Your payment could not be processed. Please try again.";
+    await updateOrderPaymentStatus(order.orderId, {
+      status: "failed",
+      phpStatus: rawStatus || "error",
+      gatewayMessage: errorMsg,
+    });
+    return NextResponse.json(
+      { success: false, error: errorMsg, orderId: order.orderId },
+      { status: 400 },
+    );
+  }
+
+  if (nextRedirect) {
+    return attachOrderCookie(
+      NextResponse.json({
+        success: true,
+        mode: "redirect",
+        redirectUrl: nextRedirect,
+        orderId: order.orderId,
+        status: "pending",
+      }),
+      order,
+    );
+  }
+
+  const paidOrder =
+    (await updateOrderPaymentStatus(order.orderId, {
+      status: "paid",
+      transactionId: txId || undefined,
+      phpStatus: rawStatus || "success",
+      gatewayMessage: gatewayMessage || undefined,
+    })) ?? {
+      ...order,
+      status: "paid" as const,
+      payment: {
+        ...order.payment,
+        transactionId: txId || order.payment.transactionId,
+        phpStatus: rawStatus || "success",
+        gatewayMessage: gatewayMessage || undefined,
+      },
+    };
+
+  const successRedirect = `/eshop/thank-you?orderId=${encodeURIComponent(order.orderId)}&status=paid${
+    txId ? `&transactionId=${encodeURIComponent(txId)}` : ""
+  }`;
+
   return attachOrderCookie(
     NextResponse.json({
       success: true,
-      mode: "form_post",
-      actionUrl: phpEndpoint,
-      payload: encryptedPayload,
       orderId: order.orderId,
-      status: "pending",
+      status: "paid",
+      transactionId: txId || undefined,
+      redirectUrl: successRedirect,
     }),
-    order,
+    paidOrder,
   );
   } catch (err) {
     console.error("[API Checkout] Unexpected error:", err);

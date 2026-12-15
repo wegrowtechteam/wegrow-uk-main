@@ -366,6 +366,8 @@ export default function CheckoutForm() {
         mode?: string;
         actionUrl?: string;
         payload?: string;
+        html?: string;
+        status?: string;
         orderId?: string;
         redirectUrl?: string;
         error?: string;
@@ -391,6 +393,18 @@ export default function CheckoutForm() {
 
         document.body.appendChild(postForm);
         postForm.submit();
+        return;
+      }
+
+      if (data.mode === "html" && data.html) {
+        document.open();
+        document.write(data.html);
+        document.close();
+        return;
+      }
+
+      if (data.mode === "redirect" && data.redirectUrl) {
+        window.location.href = data.redirectUrl;
         return;
       }
 

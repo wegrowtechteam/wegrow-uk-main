@@ -175,3 +175,17 @@ export async function updateOrderPaymentStatus(
     return updated;
   });
 }
+
+export async function upsertOrder(record: OrderRecord): Promise<OrderRecord> {
+  return enqueueWrite(async () => {
+    const orders = await readAllOrders();
+    const index = orders.findIndex((order) => order.orderId === record.orderId);
+    if (index === -1) {
+      orders.unshift(record);
+    } else {
+      orders[index] = record;
+    }
+    await writeAllOrders(orders);
+    return record;
+  });
+}

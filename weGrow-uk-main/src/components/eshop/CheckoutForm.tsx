@@ -31,7 +31,7 @@ import {
 } from "@/lib/eshop/validation";
 
 const COUNTRIES = [
-  { code: "UK", label: "United Kingdom (UK)" },
+  { code: "GB", label: "United Kingdom (UK)" },
   { code: "US", label: "United States (US)" },
   { code: "IN", label: "India" },
   { code: "CA", label: "Canada" },
@@ -63,7 +63,7 @@ const STATES_BY_COUNTRY: Record<string, string[]> = {
     "Virginia",
     "Washington",
   ],
-  UK: [
+  GB: [
     "Greater London",
     "West Midlands",
     "Greater Manchester",
@@ -131,7 +131,7 @@ export default function CheckoutForm() {
 
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
-  const [country, setCountry] = useState("UK");
+  const [country, setCountry] = useState("GB");
   const [streetAddress, setStreetAddress] = useState("");
   const [apartment, setApartment] = useState("");
   const [city, setCity] = useState("");
@@ -366,6 +366,8 @@ export default function CheckoutForm() {
         mode?: string;
         actionUrl?: string;
         payload?: string;
+        html?: string;
+        status?: string;
         orderId?: string;
         redirectUrl?: string;
         error?: string;
@@ -391,6 +393,18 @@ export default function CheckoutForm() {
 
         document.body.appendChild(postForm);
         postForm.submit();
+        return;
+      }
+
+      if (data.mode === "html" && data.html) {
+        document.open();
+        document.write(data.html);
+        document.close();
+        return;
+      }
+
+      if (data.mode === "redirect" && data.redirectUrl) {
+        window.location.href = data.redirectUrl;
         return;
       }
 

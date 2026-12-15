@@ -8,6 +8,9 @@ export const UK_CONTACT = {
   hours: "Monday to Saturday, 9 am to 7 pm (UK time). Closed on Sundays.",
 };
 
+export const UK_LEGAL_DISCLOSURE =
+  "WeGrow Skill Campus is a trading name of WEGROW EDUCATION LIMITED, registered in England and Wales (Company No. 17185233). Registered Office: 981 Great West Road, Suite 140, Brentford, TW8 9DN, United Kingdom.";
+
 const mapQuery = encodeURIComponent(UK_CONTACT.address);
 export const UK_CONTACT_MAP = {
   href: `https://www.google.com/maps/search/?api=1&query=${mapQuery}`,

@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { UK_CONTACT, UK_CONTACT_MAP } from "@/constants/company";
+import { UK_CONTACT, UK_CONTACT_MAP, UK_LEGAL_DISCLOSURE } from "@/constants/company";
 import { COURSES } from "@/constants/courses";
 import {
   MapPin,
@@ -467,10 +467,15 @@ export const Footer: React.FC = () => {
       {/* ================= BOTTOM BAR ================= */}
       <div className="relative z-10 mt-14 w-full border-t border-white/10 px-5 py-6 sm:mt-16 sm:px-10 sm:py-7 lg:mt-20 lg:px-16 xl:px-[100px]">
         <div className="max-w-[1760px] mx-auto flex flex-col md:flex-row items-center justify-between gap-6 text-center md:text-left">
-          {/* LEFT: Copyright */}
-          <p className="text-sm font-normal text-white/85 sm:text-base">
-            &copy; {new Date().getFullYear()} WeGrow Skill Campus. All rights reserved.
-          </p>
+          {/* LEFT: Copyright & Legal Entity Disclosure */}
+          <div className="space-y-1.5 max-w-3xl">
+            <p className="text-sm font-normal text-white/85 sm:text-base">
+              &copy; {new Date().getFullYear()} WeGrow Skill Campus. All rights reserved.
+            </p>
+            <p className="text-xs sm:text-sm font-normal leading-relaxed text-white/75">
+              {UK_LEGAL_DISCLOSURE}
+            </p>
+          </div>
 
           {/* RIGHT: Privacy Policy | Terms & Conditions | Sitemap */}
           <div className="flex flex-wrap items-center justify-center text-sm font-normal text-white sm:text-base">
